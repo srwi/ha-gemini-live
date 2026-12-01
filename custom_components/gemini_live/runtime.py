@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 import logging
+import time
 from typing import Any
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -296,7 +297,9 @@ class _LiveConnection:
     context_manager: Any
     session: Any
     config_signature: str
+    base_signature: str = ""
     turn_complete: bool = False
+    last_used_at: float = 0.0
 
 
 class LiveSessionManager:
@@ -321,18 +324,52 @@ class LiveSessionManager:
         conversation_id: str,
         client: LiveClient,
         config: LiveConfig,
+        *,
+        base_config: LiveConfig | None = None,
+        preserve_session: bool = False,
+        template_refresh_seconds: float = 0.0,
     ) -> AsyncIterator[LiveSession]:
         """Yield the conversation's open session, reconnecting when necessary."""
         signature = self._config_signature(config)
+        structural_signature = (
+            self._config_signature(base_config)
+            if base_config is not None
+            else signature
+        )
         conversation_lock = self._lock_for(conversation_id)
         async with conversation_lock:
             connection = self._connections.get(conversation_id)
-            if connection and (
-                connection.config_signature != signature
-                or not self._is_open(connection.session)
-            ):
-                await self._async_close(conversation_id, connection)
-                connection = None
+            if connection is not None:
+                if not self._is_open(connection.session):
+                    await self._async_close(conversation_id, connection)
+                    connection = None
+                elif connection.base_signature != structural_signature:
+                    await self._async_close(conversation_id, connection)
+                    connection = None
+                elif connection.config_signature != signature:
+                    # Only rendered template values changed. Keep the session
+                    # alive during an active keep_listening follow-up or within
+                    # the configured short-term memory window.
+                    elapsed = (
+                        time.monotonic() - connection.last_used_at
+                        if connection.last_used_at > 0
+                        else float("inf")
+                    )
+                    if preserve_session or (
+                        template_refresh_seconds > 0
+                        and elapsed < template_refresh_seconds
+                    ):
+                        _LOGGER.debug(
+                            "Keeping live-model session for conversation %s despite "
+                            "template value change (follow_up=%s elapsed=%.1fs window=%.1fs)",
+                            conversation_id,
+                            preserve_session,
+                            elapsed,
+                            template_refresh_seconds,
+                        )
+                    else:
+                        await self._async_close(conversation_id, connection)
+                        connection = None
             if connection is None:
                 context_manager = client.connect(config)
                 session = await context_manager.__aenter__()
@@ -340,6 +377,8 @@ class LiveSessionManager:
                     context_manager=context_manager,
                     session=session,
                     config_signature=signature,
+                    base_signature=structural_signature,
+                    last_used_at=time.monotonic(),
                 )
                 self._connections[conversation_id] = connection
                 _LOGGER.info(
@@ -365,6 +404,7 @@ class LiveSessionManager:
                 await self._async_close(conversation_id, connection)
                 raise
             finally:
+                connection.last_used_at = time.monotonic()
                 if self._active_turn_tasks.get(conversation_id) is current_task:
                     self._active_turn_tasks.pop(conversation_id, None)
                 if (
@@ -463,6 +503,10 @@ class LiveSessionManager:
     def request_listen(self, conversation_id: str) -> None:
         """Keep listening after the current reply (the model asked a question)."""
         self._listen_requested.add(conversation_id)
+
+    def is_follow_up_expected(self, conversation_id: str) -> bool:
+        """Return whether the previous turn explicitly requested follow-up listening."""
+        return conversation_id in self._listen_requested
 
     def register_chat_session(
         self,

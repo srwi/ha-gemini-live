@@ -30,6 +30,7 @@ from .const import (
     CONF_SEARCH_GROUNDING,
     CONF_SUPPORT_BARGE_IN,
     CONF_SYSTEM_INSTRUCTION,
+    CONF_TEMPLATE_REFRESH_SECONDS,
     CONF_THINKING_LEVEL,
     CONF_TRANSCRIBE_GEMINI,
     CONF_TRANSCRIBE_GPT,
@@ -44,6 +45,7 @@ from .const import (
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_SEARCH_GROUNDING,
     DEFAULT_SUPPORT_BARGE_IN,
+    DEFAULT_TEMPLATE_REFRESH_SECONDS,
     DEFAULT_THINKING_LEVEL,
     DEFAULT_TRANSCRIBE_GEMINI,
     DEFAULT_TRANSCRIBE_GPT,
@@ -59,8 +61,10 @@ from .const import (
     PERSONAPLEX_DEFAULT_VOICE,
     MAX_FIRST_RESPONSE_TIMEOUT,
     MAX_RESPONSE_TIMEOUT,
+    MAX_TEMPLATE_REFRESH_SECONDS,
     MIN_FIRST_RESPONSE_TIMEOUT,
     MIN_RESPONSE_TIMEOUT,
+    MIN_TEMPLATE_REFRESH_SECONDS,
     PROVIDER_QWEN,
     PROVIDER_ELEVENLABS,
     CONF_TRANSCRIBE_ELEVENLABS,
@@ -302,7 +306,22 @@ def _provider_schema(
         vol.Optional(
             CONF_SYSTEM_INSTRUCTION,
             description={"suggested_value": current.get(CONF_SYSTEM_INSTRUCTION, "")},
-        ): str,
+        ): selector.TemplateSelector(),
+        vol.Optional(
+            CONF_TEMPLATE_REFRESH_SECONDS,
+            default=current.get(
+                CONF_TEMPLATE_REFRESH_SECONDS,
+                DEFAULT_TEMPLATE_REFRESH_SECONDS,
+            ),
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=MIN_TEMPLATE_REFRESH_SECONDS,
+                max=MAX_TEMPLATE_REFRESH_SECONDS,
+                step=5,
+                mode=selector.NumberSelectorMode.BOX,
+                unit_of_measurement="seconds",
+            )
+        ),
         vol.Optional(
             CONF_DETAILED_LOGGING,
             default=current.get(CONF_DETAILED_LOGGING, False),

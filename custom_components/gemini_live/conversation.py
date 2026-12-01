@@ -67,6 +67,7 @@ from .stt import (
     _clear_api_issues,
     _format_tools_for_live,
     _is_connection_closed_ok,
+    _render_system_instruction,
     _report_api_error,
     _user_visible_api_error,
     _validate_tool_results,
@@ -177,7 +178,9 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
     ) -> tuple[llm.APIInstance | None, list[LiveTool], str]:
         """Load HA Assist tools and the final live-model instruction."""
         config = {**self.entry.data, **self.entry.options}
-        custom_instruction = config.get(CONF_SYSTEM_INSTRUCTION, "")
+        custom_instruction = _render_system_instruction(
+            self.hass, config.get(CONF_SYSTEM_INSTRUCTION, "")
+        )
         sound_responses_enabled = bool(
             config.get(CONF_ENABLE_SOUND_RESPONSES, DEFAULT_ENABLE_SOUND_RESPONSES)
         )

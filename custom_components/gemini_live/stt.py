@@ -25,7 +25,8 @@ from homeassistant.components.stt import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import Context, HomeAssistant
-from homeassistant.helpers import chat_session, llm
+from homeassistant.exceptions import TemplateError
+from homeassistant.helpers import chat_session, llm, template
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.issue_registry import (
@@ -52,6 +53,7 @@ from .const import (
     CONF_SEARCH_GROUNDING,
     CONF_SYSTEM_INSTRUCTION,
     CONF_SUPPORT_BARGE_IN,
+    CONF_TEMPLATE_REFRESH_SECONDS,
     CONF_THINKING_LEVEL,
     CONF_TRANSCRIBE_GEMINI,
     CONF_TRANSCRIBE_GPT,
@@ -61,6 +63,7 @@ from .const import (
     DEFAULT_FIRST_RESPONSE_TIMEOUT,
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_SUPPORT_BARGE_IN,
+    DEFAULT_TEMPLATE_REFRESH_SECONDS,
     DEFAULT_THINKING_LEVEL,
     DEFAULT_TRANSCRIBE_GEMINI,
     DEFAULT_TRANSCRIBE_GPT,
@@ -423,6 +426,23 @@ def _add_end_conversation_tool(
     ]
 
 
+def _render_system_instruction(hass: HomeAssistant, instruction: str) -> str:
+    """Render Jinja2 templates in a custom system instruction when present."""
+    if not instruction or ("{{" not in instruction and "{%" not in instruction):
+        return instruction
+    try:
+        rendered = template.Template(instruction, hass).async_render(
+            parse_result=False
+        )
+        return str(rendered)
+    except (TemplateError, Exception) as exc:  # noqa: BLE001
+        _LOGGER.warning(
+            "Failed to render system_instruction template (%s); using raw text",
+            exc,
+        )
+        return instruction
+
+
 def _add_end_conversation_instruction(
     system_instruction: str,
     *,
@@ -638,6 +658,7 @@ class LiveModelSTT(SpeechToTextEntity):
                 turn_id,
                 conversation_id,
             )
+        was_follow_up = session_manager.is_follow_up_expected(conversation_id)
         session_manager.reset_conversation(conversation_id)
         turn_store = entry_data[self.turn_store_key]
         active_chat_session = chat_session.current_session.get()
@@ -664,8 +685,22 @@ class LiveModelSTT(SpeechToTextEntity):
 
         llm_api: llm.APIInstance | None = None
         ha_tools: list[llm.Tool] = []
-        system_instruction = custom_instruction or self.default_system_instruction
+        raw_custom_instruction = custom_instruction
+        rendered_custom_instruction = _render_system_instruction(
+            self.hass, custom_instruction
+        )
+        system_instruction = (
+            rendered_custom_instruction or self.default_system_instruction
+        )
+        raw_system_instruction = (
+            raw_custom_instruction or self.default_system_instruction
+        )
         config = {**self.entry.data, **self.entry.options}
+        template_refresh_seconds = float(
+            config.get(
+                CONF_TEMPLATE_REFRESH_SECONDS, DEFAULT_TEMPLATE_REFRESH_SECONDS
+            )
+        )
         response_inactivity_timeout = float(
             config.get(CONF_RESPONSE_TIMEOUT, DEFAULT_RESPONSE_TIMEOUT)
         )
@@ -707,14 +742,25 @@ class LiveModelSTT(SpeechToTextEntity):
                 ha_tools = llm_api.tools
 
                 api_prompt = llm_api.api_prompt
-                if custom_instruction:
-                    system_instruction = f"{custom_instruction}\n\n{api_prompt}"
+                if rendered_custom_instruction:
+                    system_instruction = f"{rendered_custom_instruction}\n\n{api_prompt}"
                 else:
                     system_instruction = (
                         self.default_system_instruction + "\n\n" + api_prompt
                     )
+                if raw_custom_instruction:
+                    raw_system_instruction = f"{raw_custom_instruction}\n\n{api_prompt}"
+                else:
+                    raw_system_instruction = (
+                        self.default_system_instruction + "\n\n" + api_prompt
+                    )
                 system_instruction = _add_search_tool_instruction(
                     system_instruction,
+                    ha_tools,
+                    encourage_web_search and not self.supports_search_grounding,
+                )
+                raw_system_instruction = _add_search_tool_instruction(
+                    raw_system_instruction,
                     ha_tools,
                     encourage_web_search and not self.supports_search_grounding,
                 )
@@ -738,8 +784,19 @@ class LiveModelSTT(SpeechToTextEntity):
                 encourage_web_search,
                 native_search_grounding=True,
             )
+            raw_system_instruction = _add_search_tool_instruction(
+                raw_system_instruction,
+                [],
+                encourage_web_search,
+                native_search_grounding=True,
+            )
         system_instruction = _add_end_conversation_instruction(
             system_instruction,
+            enable_sound_responses=sound_responses_enabled,
+            keep_listening=only_after_question,
+        )
+        raw_system_instruction = _add_end_conversation_instruction(
+            raw_system_instruction,
             enable_sound_responses=sound_responses_enabled,
             keep_listening=only_after_question,
         )
@@ -788,6 +845,17 @@ class LiveModelSTT(SpeechToTextEntity):
                     DEFAULT_THINKING_LEVEL,
                 )
             ),
+        )
+        base_live_config = LiveConfig(
+            model=live_config.model,
+            voice=live_config.voice,
+            system_instruction=raw_system_instruction,
+            tools=live_config.tools,
+            transcribe_output=live_config.transcribe_output,
+            support_barge_in=live_config.support_barge_in,
+            affective_dialog=live_config.affective_dialog,
+            search_grounding=live_config.search_grounding,
+            thinking_level=live_config.thinking_level,
         )
 
         _LOGGER.warning(
@@ -890,6 +958,9 @@ class LiveModelSTT(SpeechToTextEntity):
             conversation_id,
             client,
             live_config,
+            base_config=base_live_config,
+            preserve_session=was_follow_up,
+            template_refresh_seconds=template_refresh_seconds,
         ) as session:
             _clear_api_issues(self.hass, self.entry, self.integration_domain)
             _LOGGER.warning(
