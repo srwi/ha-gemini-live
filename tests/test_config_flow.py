@@ -6,6 +6,8 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.const import CONF_LLM_HASS_API
 from gemini_live.config_flow import (
+    SECTION_FALLBACK,
+    _flatten_sections,
     _needs_model_specific_refresh,
     _provider_schema,
     _strip_unsupported_settings,
@@ -13,6 +15,8 @@ from gemini_live.config_flow import (
 from gemini_live.const import (
     CONF_AFFECTIVE_DIALOG,
     CONF_API_KEY,
+    CONF_FALLBACK_MODEL,
+    CONF_FIRST_RESPONSE_TIMEOUT,
     CONF_MODEL,
     CONF_RESPONSE_TIMEOUT,
     CONF_SEARCH_GROUNDING,
@@ -404,3 +408,56 @@ def test_affective_dialog_setting_persists_through_reconfigure() -> None:
     )
 
     assert result[CONF_AFFECTIVE_DIALOG] is True
+
+
+def test_fallback_section_collapsed_by_default_and_expanded_when_configured() -> None:
+    default_schema = _provider_schema(PROVIDER_GEMINI)
+    default_section = _validator(default_schema, SECTION_FALLBACK)
+    assert default_section.options["collapsed"] is True
+    section_keys = [marker.schema for marker in default_section.schema.schema]
+    assert CONF_FALLBACK_MODEL in section_keys
+    assert CONF_FIRST_RESPONSE_TIMEOUT in section_keys
+
+    configured_schema = _provider_schema(
+        PROVIDER_GEMINI, {CONF_FALLBACK_MODEL: "gemini-3.8-live"}
+    )
+    configured_section = _validator(configured_schema, SECTION_FALLBACK)
+    assert configured_section.options["collapsed"] is False
+
+    openai_keys = [marker.schema for marker in _provider_schema(PROVIDER_OPENAI).schema]
+    assert SECTION_FALLBACK not in openai_keys
+
+
+def test_flatten_sections_merges_fallback_settings() -> None:
+    flattened = _flatten_sections(
+        {
+            CONF_API_KEY: "key",
+            CONF_MODEL: "gemini-4-live",
+            SECTION_FALLBACK: {
+                CONF_FALLBACK_MODEL: "gemini-3.8-live",
+                CONF_FIRST_RESPONSE_TIMEOUT: 6.0,
+            },
+        }
+    )
+
+    assert SECTION_FALLBACK not in flattened
+    assert flattened[CONF_FALLBACK_MODEL] == "gemini-3.8-live"
+    assert flattened[CONF_FIRST_RESPONSE_TIMEOUT] == 6.0
+
+
+def test_disabling_fallback_model_does_not_revert_to_previous_value() -> None:
+    schema = _provider_schema(
+        PROVIDER_GEMINI, {CONF_FALLBACK_MODEL: "gemini-3.8-live"}
+    )
+    section_schema = _validator(schema, SECTION_FALLBACK).schema
+
+    assert section_schema({CONF_FALLBACK_MODEL: "none"})[CONF_FALLBACK_MODEL] == "none"
+    assert section_schema({})[CONF_FALLBACK_MODEL] == "none"
+
+    flattened = _flatten_sections(
+        {
+            SECTION_FALLBACK: section_schema({CONF_FALLBACK_MODEL: "none"}),
+        }
+    )
+    assert flattened[CONF_FALLBACK_MODEL] == ""
+

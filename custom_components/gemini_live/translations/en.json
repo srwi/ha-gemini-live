@@ -51,6 +51,20 @@
           "llm_hass_api": "Choose the Home Assistant LLM APIs whose tools the live model may use. Select Assist for smart-home control and Memory Management for long-term memory.",
           "transcribe_qwen": "Stream the spoken-response transcript from Qwen into Home Assistant.",
           "transcribe_elevenlabs": "Stream the ElevenLabs agent's response text into Home Assistant. Disabling this gives the lowest reply-audio latency."
+        },
+        "sections": {
+          "fallback": {
+            "name": "Fallback model",
+            "description": "Optional fallback Gemini Live model used if the primary model does not respond in time.",
+            "data": {
+              "fallback_model": "Fallback model",
+              "first_response_timeout": "First response timeout"
+            },
+            "data_description": {
+              "fallback_model": "Optional Gemini Live model to automatically replay the turn audio to if the primary model sends no response within the first-response timeout.",
+              "first_response_timeout": "Seconds after speech ends without any model response before switching to the fallback model. Only used when a fallback model is selected."
+            }
+          }
         }
       },
       "reconfigure": {
@@ -88,6 +102,20 @@
           "llm_hass_api": "Choose the Home Assistant LLM APIs whose tools the live model may use.",
           "transcribe_qwen": "Stream the spoken-response transcript from Qwen into Home Assistant.",
           "transcribe_elevenlabs": "Stream the ElevenLabs agent's response text into Home Assistant. Disabling this gives the lowest reply-audio latency."
+        },
+        "sections": {
+          "fallback": {
+            "name": "Fallback model",
+            "description": "Optional fallback Gemini Live model used if the primary model does not respond in time.",
+            "data": {
+              "fallback_model": "Fallback model",
+              "first_response_timeout": "First response timeout"
+            },
+            "data_description": {
+              "fallback_model": "Optional Gemini Live model to automatically replay the turn audio to if the primary model sends no response within the first-response timeout.",
+              "first_response_timeout": "Seconds after speech ends without any model response before switching to the fallback model. Only used when a fallback model is selected."
+            }
+          }
         }
       }
     },
@@ -136,6 +164,20 @@
           "llm_hass_api": "Choose the Home Assistant LLM APIs whose tools the live model may use. Select Assist for smart-home control and Memory Management for long-term memory.",
           "transcribe_qwen": "Stream the spoken-response transcript from Qwen into Home Assistant.",
           "transcribe_elevenlabs": "Stream the ElevenLabs agent's response text into Home Assistant. Disabling this gives the lowest reply-audio latency."
+        },
+        "sections": {
+          "fallback": {
+            "name": "Fallback model",
+            "description": "Optional fallback Gemini Live model used if the primary model does not respond in time.",
+            "data": {
+              "fallback_model": "Fallback model",
+              "first_response_timeout": "First response timeout"
+            },
+            "data_description": {
+              "fallback_model": "Optional Gemini Live model to automatically replay the turn audio to if the primary model sends no response within the first-response timeout.",
+              "first_response_timeout": "Seconds after speech ends without any model response before switching to the fallback model. Only used when a fallback model is selected."
+            }
+          }
         }
       }
     },

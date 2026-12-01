@@ -5,7 +5,7 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant import config_entries
+from homeassistant import config_entries, data_entry_flow
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import llm, selector
@@ -21,6 +21,8 @@ from .const import (
     CONF_ELEVENLABS_AGENT_ID,
     CONF_ENCOURAGE_WEB_SEARCH,
     CONF_ENABLE_SOUND_RESPONSES,
+    CONF_FALLBACK_MODEL,
+    CONF_FIRST_RESPONSE_TIMEOUT,
     CONF_FOLLOW_UP_ONLY_AFTER_QUESTION,
     CONF_MODEL,
     CONF_PROVIDER,
@@ -35,6 +37,8 @@ from .const import (
     DEFAULT_AFFECTIVE_DIALOG,
     DEFAULT_ENCOURAGE_WEB_SEARCH,
     DEFAULT_ENABLE_SOUND_RESPONSES,
+    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_FIRST_RESPONSE_TIMEOUT,
     DEFAULT_FOLLOW_UP_ONLY_AFTER_QUESTION,
     DEFAULT_MODEL,
     DEFAULT_RESPONSE_TIMEOUT,
@@ -53,7 +57,9 @@ from .const import (
     PERSONAPLEX_AVAILABLE_VOICES_INFO,
     PERSONAPLEX_DEFAULT_MODEL,
     PERSONAPLEX_DEFAULT_VOICE,
+    MAX_FIRST_RESPONSE_TIMEOUT,
     MAX_RESPONSE_TIMEOUT,
+    MIN_FIRST_RESPONSE_TIMEOUT,
     MIN_RESPONSE_TIMEOUT,
     PROVIDER_QWEN,
     PROVIDER_ELEVENLABS,
@@ -82,6 +88,9 @@ from .elevenlabs import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+SECTION_FALLBACK = "fallback"
+_FALLBACK_DISABLED = "none"
 
 PROVIDER_SELECTOR = selector.SelectSelector(
     selector.SelectSelectorConfig(
@@ -417,7 +426,61 @@ def _provider_schema(
                 ),
             )
         ] = _model_selector(THINKING_LEVELS)
+    if provider == PROVIDER_GEMINI:
+        fallback_options = [
+            selector.SelectOptionDict(value=_FALLBACK_DISABLED, label="None (disabled)"),
+            *[
+                selector.SelectOptionDict(value=m, label=m)
+                for m in AVAILABLE_MODELS
+            ],
+        ]
+        current_fallback = (
+            current.get(CONF_FALLBACK_MODEL) or _FALLBACK_DISABLED
+        )
+        fallback_schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_FALLBACK_MODEL,
+                    default=_FALLBACK_DISABLED,
+                    description={"suggested_value": current_fallback},
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=fallback_options,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_FIRST_RESPONSE_TIMEOUT,
+                    default=current.get(
+                        CONF_FIRST_RESPONSE_TIMEOUT,
+                        DEFAULT_FIRST_RESPONSE_TIMEOUT,
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=MIN_FIRST_RESPONSE_TIMEOUT,
+                        max=MAX_FIRST_RESPONSE_TIMEOUT,
+                        step=0.5,
+                        mode=selector.NumberSelectorMode.BOX,
+                        unit_of_measurement="seconds",
+                    )
+                ),
+            }
+        )
+        fields[vol.Optional(SECTION_FALLBACK)] = data_entry_flow.section(
+            fallback_schema,
+            {"collapsed": not bool(current.get(CONF_FALLBACK_MODEL))},
+        )
     return vol.Schema(fields)
+
+
+def _flatten_sections(user_input: dict[str, Any]) -> dict[str, Any]:
+    """Flatten collapsible form section dicts back to top-level config keys."""
+    flattened = dict(user_input)
+    if isinstance(fallback := flattened.pop(SECTION_FALLBACK, None), dict):
+        flattened.update(fallback)
+    if flattened.get(CONF_FALLBACK_MODEL) == _FALLBACK_DISABLED:
+        flattened[CONF_FALLBACK_MODEL] = DEFAULT_FALLBACK_MODEL
+    return flattened
 
 
 def _strip_unsupported_settings(user_input: dict[str, Any]) -> dict[str, Any]:
@@ -543,6 +606,7 @@ class GeminiLiveConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
             )
         if user_input is not None:
+            user_input = _flatten_sections(user_input)
             if _needs_model_specific_refresh(user_input):
                 return self.async_show_form(
                     step_id="provider",
@@ -591,6 +655,7 @@ class GeminiLiveConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
             )
         if user_input is not None:
+            user_input = _flatten_sections(user_input)
             if _needs_model_specific_refresh(user_input):
                 return self.async_show_form(
                     step_id="reconfigure",
@@ -635,6 +700,7 @@ class GeminiLiveOptionsFlowHandler(config_entries.OptionsFlow):
                 lambda data: self.async_create_entry(title="", data=data),
             )
         if user_input is not None:
+            user_input = _flatten_sections(user_input)
             if _needs_model_specific_refresh(user_input):
                 return self.async_show_form(
                     step_id="init",

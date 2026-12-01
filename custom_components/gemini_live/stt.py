@@ -43,6 +43,8 @@ from .const import (
     CONF_DETAILED_LOGGING,
     CONF_ENCOURAGE_WEB_SEARCH,
     CONF_ENABLE_SOUND_RESPONSES,
+    CONF_FALLBACK_MODEL,
+    CONF_FIRST_RESPONSE_TIMEOUT,
     CONF_FOLLOW_UP_ONLY_AFTER_QUESTION,
     CONF_MODEL,
     CONF_PROVIDER,
@@ -55,6 +57,8 @@ from .const import (
     CONF_TRANSCRIBE_GPT,
     CONF_VOICE,
     DEFAULT_AFFECTIVE_DIALOG,
+    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_FIRST_RESPONSE_TIMEOUT,
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_SUPPORT_BARGE_IN,
     DEFAULT_THINKING_LEVEL,
@@ -621,6 +625,7 @@ class LiveModelSTT(SpeechToTextEntity):
         conversation_id: str,
         device_id: str | None,
         pipeline_context: Context | None = None,
+        allow_fallback: bool = True,
     ) -> SpeechResult:
         """Process audio using the configured live-model client."""
         turn_id = uuid4().hex[:8]
@@ -663,6 +668,18 @@ class LiveModelSTT(SpeechToTextEntity):
         config = {**self.entry.data, **self.entry.options}
         response_inactivity_timeout = float(
             config.get(CONF_RESPONSE_TIMEOUT, DEFAULT_RESPONSE_TIMEOUT)
+        )
+        fallback_model = str(
+            config.get(CONF_FALLBACK_MODEL, DEFAULT_FALLBACK_MODEL) or ""
+        ).strip()
+        first_response_timeout = float(
+            config.get(CONF_FIRST_RESPONSE_TIMEOUT, DEFAULT_FIRST_RESPONSE_TIMEOUT)
+        )
+        can_fallback = (
+            allow_fallback
+            and not support_barge_in
+            and bool(fallback_model)
+            and fallback_model != model
         )
         sound_responses_enabled = bool(
             config.get(CONF_ENABLE_SOUND_RESPONSES, DEFAULT_ENABLE_SOUND_RESPONSES)
@@ -807,6 +824,12 @@ class LiveModelSTT(SpeechToTextEntity):
         sound_selected = False
         connection_closed = False
         last_response_activity = time.monotonic()
+        audio_ended_at: float | None = None
+        turn_response_received = False
+        timed_out_without_response = False
+        replay_pcm_chunks: list[bytes] = []
+        replay_pcm_bytes = 0
+        max_replay_bytes = 2 * 1024 * 1024
         gemini_replied = asyncio.Event()
         first_audio = asyncio.Event()
         input_transcript_received = asyncio.Event()
@@ -876,7 +899,7 @@ class LiveModelSTT(SpeechToTextEntity):
             )
 
             async def send_audio() -> None:
-                nonlocal audio_sent
+                nonlocal audio_sent, audio_ended_at, replay_pcm_bytes
                 try:
                     first_chunk = True
                     audio_buffer = bytearray()
@@ -916,6 +939,9 @@ class LiveModelSTT(SpeechToTextEntity):
                                 turn_id,
                                 len(dispatch_chunk),
                             )
+                            if can_fallback and replay_pcm_bytes < max_replay_bytes:
+                                replay_pcm_chunks.append(dispatch_chunk)
+                                replay_pcm_bytes += len(dispatch_chunk)
                             await session.send_audio(dispatch_chunk)
                             audio_sent = True
 
@@ -929,6 +955,9 @@ class LiveModelSTT(SpeechToTextEntity):
                             turn_id,
                             len(dispatch_chunk),
                         )
+                        if can_fallback and replay_pcm_bytes < max_replay_bytes:
+                            replay_pcm_chunks.append(dispatch_chunk)
+                            replay_pcm_bytes += len(dispatch_chunk)
                         await session.send_audio(dispatch_chunk)
                         audio_sent = True
 
@@ -943,6 +972,7 @@ class LiveModelSTT(SpeechToTextEntity):
                     if audio_sent:
                         _LOGGER.debug("[turn=%s] signalling audio stream end", turn_id)
                         await session.end_audio()
+                        audio_ended_at = time.monotonic()
                 except asyncio.CancelledError:
                     _LOGGER.warning(
                         "[turn=%s] audio sender cancelled (response_started=%s)",
@@ -966,7 +996,7 @@ class LiveModelSTT(SpeechToTextEntity):
 
             async def receive_responses() -> None:
                 nonlocal audio_response_bytes, audio_response_chunk_count
-                nonlocal last_response_activity
+                nonlocal last_response_activity, turn_response_received
                 nonlocal sound_selected
                 nonlocal connection_closed
                 nonlocal no_speech_detected
@@ -985,6 +1015,15 @@ class LiveModelSTT(SpeechToTextEntity):
                             )
                             no_speech_detected = True
                             break
+                        if (
+                            response.input_transcript
+                            or response.tool_calls
+                            or response.audio
+                            or response.text
+                            or response.output_transcript
+                            or response.turn_complete
+                        ):
+                            turn_response_received = True
                         if (
                             response.user_activity_started
                             or response.interrupted
@@ -1445,15 +1484,32 @@ class LiveModelSTT(SpeechToTextEntity):
                     # audio. Wait for its first response just as we do without
                     # barge-in, rather than cancelling it immediately.
                     while not receive_task.done():
-                        remaining = response_inactivity_timeout - (
-                            time.monotonic() - last_response_activity
-                        )
-                        if remaining <= 0:
-                            _LOGGER.warning(
-                                "[turn=%s] cancelling receive task after %.1fs without response activity",
-                                turn_id,
+                        now = time.monotonic()
+                        if (
+                            can_fallback
+                            and not turn_response_received
+                            and audio_ended_at is not None
+                            and first_response_timeout > 0
+                        ):
+                            active_timeout = min(
+                                first_response_timeout,
                                 response_inactivity_timeout,
                             )
+                            remaining = active_timeout - (now - audio_ended_at)
+                            timeout_label = f"{active_timeout:.1f}s after audio end"
+                        else:
+                            remaining = response_inactivity_timeout - (
+                                now - last_response_activity
+                            )
+                            timeout_label = f"{response_inactivity_timeout:.1f}s without response activity"
+                        if remaining <= 0:
+                            _LOGGER.warning(
+                                "[turn=%s] cancelling receive task after %s",
+                                turn_id,
+                                timeout_label,
+                            )
+                            if not turn_response_received:
+                                timed_out_without_response = True
                             receive_task.cancel()
                             try:
                                 await receive_task
@@ -1503,6 +1559,46 @@ class LiveModelSTT(SpeechToTextEntity):
                     audio_sent,
                     gemini_replied.is_set(),
                 )
+
+        if (
+            can_fallback
+            and timed_out_without_response
+            and not first_audio.is_set()
+            and not turn_response_received
+            and replay_pcm_chunks
+            and not result_future.done()
+        ):
+            _LOGGER.warning(
+                "[turn=%s] No response from %s within %.1fs after audio end; "
+                "replaying %d buffered audio chunks (%d bytes) to fallback model %s",
+                turn_id,
+                model,
+                min(first_response_timeout, response_inactivity_timeout),
+                len(replay_pcm_chunks),
+                replay_pcm_bytes,
+                fallback_model,
+            )
+
+            async def _replay_stream() -> AsyncIterable[bytes]:
+                for buffered_chunk in replay_pcm_chunks:
+                    yield buffered_chunk
+
+            return await self._async_run_audio_stream_sdk(
+                metadata=metadata,
+                stream=_replay_stream(),
+                api_key=api_key,
+                model=fallback_model,
+                voice=voice,
+                custom_instruction=custom_instruction,
+                transcribe_output=transcribe_output,
+                encourage_web_search=encourage_web_search,
+                support_barge_in=support_barge_in,
+                result_future=result_future,
+                conversation_id=conversation_id,
+                device_id=device_id,
+                pipeline_context=pipeline_context,
+                allow_fallback=False,
+            )
 
         response_text = "".join(text_response_parts)
         input_transcript = "".join(input_transcript_parts).strip()
