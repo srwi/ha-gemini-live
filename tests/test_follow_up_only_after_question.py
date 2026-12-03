@@ -7,6 +7,7 @@ from gemini_live.stt import (
     KEEP_LISTENING_TOOL_NAME,
     _add_end_conversation_instruction,
     _add_end_conversation_tool,
+    _streaming_tts_placeholder,
     follow_up_only_after_question,
 )
 
@@ -75,3 +76,18 @@ def test_keep_listening_tool_and_instruction_only_when_enabled():
 def test_option_defaults_to_off():
     assert not follow_up_only_after_question({})
     assert follow_up_only_after_question({CONF_FOLLOW_UP_ONLY_AFTER_QUESTION: True})
+
+
+def test_control_tools_are_marked_non_blocking():
+    tools = _add_end_conversation_tool([], keep_listening=True)
+
+    assert all(tool.non_blocking for tool in tools)
+
+
+def test_streaming_placeholder_exceeds_ha_stream_threshold():
+    placeholder_a = _streaming_tts_placeholder("-- gemini live --", "turn-a")
+    placeholder_b = _streaming_tts_placeholder("-- gemini live --", "turn-b")
+
+    assert len(placeholder_a) > 60
+    assert placeholder_a != placeholder_b
+    assert "turn-a" in placeholder_a

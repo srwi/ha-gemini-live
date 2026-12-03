@@ -32,7 +32,6 @@ from .const import (
     CONF_VOICE,
     DEFAULT_AFFECTIVE_DIALOG,
     DEFAULT_SYSTEM_INSTRUCTION,
-    DEFAULT_THINKING_LEVEL,
     DEFAULT_ENCOURAGE_WEB_SEARCH,
     DEFAULT_ENABLE_SOUND_RESPONSES,
     DEFAULT_TRANSCRIBE_GEMINI,
@@ -48,6 +47,7 @@ from .const import (
     PROVIDER_QWEN,
     PROVIDER_ELEVENLABS,
     CONF_ELEVENLABS_AGENT_ID,
+    default_thinking_level_for_model,
     CONF_TRANSCRIBE_ELEVENLABS,
     ELEVENLABS_CACHE_KEY,
     ELEVENLABS_CACHE_SAVE_KEY,
@@ -332,7 +332,7 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
             ),
             thinking_level=config.get(
                 CONF_THINKING_LEVEL,
-                DEFAULT_THINKING_LEVEL,
+                default_thinking_level_for_model(model),
             ),
         )
 
@@ -444,7 +444,16 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
                                 )
 
                                 function_responses.append(
-                                    LiveToolResponse(tool_name, call_id, tool_result)
+                                    LiveToolResponse(
+                                        tool_name,
+                                        call_id,
+                                        tool_result,
+                                        silent=tool_name
+                                        in (
+                                            END_CONVERSATION_TOOL_NAME,
+                                            KEEP_LISTENING_TOOL_NAME,
+                                        ),
+                                    )
                                 )
 
                             if function_responses:

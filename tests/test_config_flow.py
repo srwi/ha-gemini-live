@@ -53,9 +53,11 @@ def _available_models(schema: vol.Schema) -> list[str]:
 def test_gemini_models_use_dropdown_and_include_extended_thinking() -> None:
     schema = _provider_schema(PROVIDER_GEMINI)
     model_selector = _validator(schema, CONF_MODEL)
+    models = _available_models(schema)
 
     assert model_selector.config["mode"] == "dropdown"
-    assert "gemini-3.8-live-extended-thinking" in _available_models(schema)
+    assert "gemini-4-live" in models
+    assert "gemini-3.8-live-extended-thinking" in models
 
 
 def test_search_grounding_is_a_gemini_preference() -> None:
@@ -223,6 +225,7 @@ def test_show_text_setting_is_removed() -> None:
 
 def test_thinking_level_only_shown_for_extended_thinking() -> None:
     for model, expected in (
+        ("gemini-4-live", True),
         ("gemini-3.8-live-extended-thinking", True),
         ("gemini-3.8-live", False),
         ("gemini-3.1-flash-live-preview", False),
@@ -235,6 +238,11 @@ def test_thinking_level_only_shown_for_extended_thinking() -> None:
         PROVIDER_GEMINI,
         {CONF_MODEL: "gemini-3.8-live-extended-thinking"},
     )
+    assert _validator(schema, CONF_THINKING_LEVEL).config["options"] == [
+        "low",
+        "medium",
+        "high",
+    ]
     result = schema(
         {
             CONF_API_KEY: "key",
@@ -244,8 +252,39 @@ def test_thinking_level_only_shown_for_extended_thinking() -> None:
     )
     assert result[CONF_THINKING_LEVEL] == DEFAULT_THINKING_LEVEL
 
+    gemini_4_schema = _provider_schema(
+        PROVIDER_GEMINI,
+        {CONF_MODEL: "gemini-4-live"},
+    )
+    assert _validator(gemini_4_schema, CONF_THINKING_LEVEL).config["options"] == [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+    ]
+    gemini_4_result = gemini_4_schema(
+        {
+            CONF_API_KEY: "key",
+            CONF_MODEL: "gemini-4-live",
+            CONF_VOICE: _VALID_VOICE[PROVIDER_GEMINI],
+        }
+    )
+    assert gemini_4_result[CONF_THINKING_LEVEL] == "minimal"
+
 
 def test_model_change_refreshes_before_model_specific_settings() -> None:
+    gemini_4 = {CONF_MODEL: "gemini-4-live"}
+    assert _needs_model_specific_refresh(gemini_4)
+
+    gemini_4[CONF_THINKING_LEVEL] = "minimal"
+    assert not _needs_model_specific_refresh(gemini_4)
+
+    switched_to_38 = {
+        CONF_MODEL: "gemini-3.8-live-extended-thinking",
+        CONF_THINKING_LEVEL: "minimal",
+    }
+    assert _needs_model_specific_refresh(switched_to_38)
+
     extended = {CONF_MODEL: "gemini-3.8-live-extended-thinking"}
     assert _needs_model_specific_refresh(extended)
 
@@ -362,6 +401,7 @@ def test_barge_in_setting_persists_through_reconfigure(monkeypatch) -> None:
 def test_affective_dialog_only_shown_for_supported_models() -> None:
     for config, expected in (
         ({CONF_MODEL: "gemini-2.5-flash-native-audio-preview-12-2025"}, True),
+        ({CONF_MODEL: "gemini-4-live"}, False),
         ({CONF_MODEL: "gemini-3.8-live"}, False),
         ({CONF_MODEL: "gemini-3.8-live-extended-thinking"}, False),
         ({CONF_MODEL: "gemini-3.1-flash-live-preview"}, False),

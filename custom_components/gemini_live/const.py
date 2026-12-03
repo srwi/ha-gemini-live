@@ -120,28 +120,49 @@ ELEVENLABS_SYSTEM_INSTRUCTION = (
 )
 
 AVAILABLE_MODELS = [
+    "gemini-4-live",
     "gemini-3.8-live",
     "gemini-3.8-live-extended-thinking",
     "gemini-3.1-flash-live-preview",
     "gemini-2.5-flash-native-audio-preview-12-2025",
 ]
 
+GEMINI_4_LIVE_MODEL = "gemini-4-live"
 EXTENDED_THINKING_MODEL = "gemini-3.8-live-extended-thinking"
 THINKING_LEVELS = ["low", "medium", "high"]
+GEMINI_4_THINKING_LEVELS = ["minimal", "low", "medium", "high"]
+GEMINI_4_DEFAULT_THINKING_LEVEL = "minimal"
 
 
 def supports_thinking_level(model: str | None) -> bool:
     """Return whether a model exposes configurable background reasoning."""
-    return model == EXTENDED_THINKING_MODEL
+    return model in (GEMINI_4_LIVE_MODEL, EXTENDED_THINKING_MODEL)
+
+
+def thinking_levels_for_model(model: str | None) -> list[str]:
+    """Return the supported thinking-level choices for a model."""
+    if model == GEMINI_4_LIVE_MODEL:
+        return list(GEMINI_4_THINKING_LEVELS)
+    if model == EXTENDED_THINKING_MODEL:
+        return list(THINKING_LEVELS)
+    return []
+
+
+def default_thinking_level_for_model(model: str | None) -> str:
+    """Return the default thinking level for a model."""
+    if model == GEMINI_4_LIVE_MODEL:
+        return GEMINI_4_DEFAULT_THINKING_LEVEL
+    return DEFAULT_THINKING_LEVEL
 
 
 # Model generations that expose the affective-dialog setting. Affective
 # dialog lets the model read the tone and emotion in the user's voice and
-# adapt its own speaking style to match. The Gemini 3.8 Live generation
-# removed the feature from the API entirely: sending enable_affective_dialog
-# to those models aborts the session with "Request contains an invalid
-# argument" (websocket close 1007), and Gemini 3.1 Flash Live never
-# supported it. Only the 2.5 native-audio generation accepts the field.
+# adapt its own speaking style to match. The Gemini 3.8 Live and Gemini 4
+# Live generations removed the feature from the API: sending
+# enable_affective_dialog to those models aborts the session with "Request
+# contains an invalid argument" (websocket close 1007), and Gemini 3.1 Flash
+# Live never supported it. Only the 2.5 native-audio generation accepts the
+# field.
 AFFECTIVE_DIALOG_MODELS = {
     "gemini-2.5-flash-native-audio-preview-12-2025",
 }

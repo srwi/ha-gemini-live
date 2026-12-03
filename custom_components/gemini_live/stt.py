@@ -64,7 +64,6 @@ from .const import (
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_SUPPORT_BARGE_IN,
     DEFAULT_TEMPLATE_REFRESH_SECONDS,
-    DEFAULT_THINKING_LEVEL,
     DEFAULT_TRANSCRIBE_GEMINI,
     DEFAULT_TRANSCRIBE_GPT,
     DEFAULT_ENCOURAGE_WEB_SEARCH,
@@ -83,6 +82,7 @@ from .const import (
     PROVIDER_ELEVENLABS,
     CONF_ELEVENLABS_AGENT_ID,
     CONF_TRANSCRIBE_ELEVENLABS,
+    default_thinking_level_for_model,
     ELEVENLABS_CACHE_KEY,
     ELEVENLABS_CACHE_SAVE_KEY,
     ELEVENLABS_SUPPORTED_LANGUAGES,
@@ -217,6 +217,7 @@ _KEEP_LISTENING_TOOL = LiveTool(
         "properties": {},
         "additionalProperties": False,
     },
+    non_blocking=True,
 )
 
 
@@ -227,6 +228,20 @@ def follow_up_only_after_question(config: Mapping[str, Any]) -> bool:
             CONF_FOLLOW_UP_ONLY_AFTER_QUESTION, DEFAULT_FOLLOW_UP_ONLY_AFTER_QUESTION
         )
     )
+
+
+def _streaming_tts_placeholder(base_placeholder: str, turn_id: str) -> str:
+    """Return a per-turn placeholder long enough to trigger HA streaming TTS."""
+    try:
+        from homeassistant.components.assist_pipeline.default_pipeline import (  # noqa: PLC0415
+            STREAM_RESPONSE_CHARS,
+        )
+    except ImportError:
+        STREAM_RESPONSE_CHARS = 60
+    message = f"{base_placeholder} {turn_id} (audio streamed directly from live model)"
+    if len(message) <= STREAM_RESPONSE_CHARS:
+        message = message.ljust(STREAM_RESPONSE_CHARS + 1)
+    return message
 
 
 _END_CONVERSATION_TOOL = LiveTool(
@@ -242,6 +257,7 @@ _END_CONVERSATION_TOOL = LiveTool(
         "properties": {},
         "additionalProperties": False,
     },
+    non_blocking=True,
 )
 
 
@@ -842,7 +858,7 @@ class LiveModelSTT(SpeechToTextEntity):
             thinking_level=(
                 {**self.entry.data, **self.entry.options}.get(
                     CONF_THINKING_LEVEL,
-                    DEFAULT_THINKING_LEVEL,
+                    default_thinking_level_for_model(model),
                 )
             ),
         )
@@ -906,16 +922,18 @@ class LiveModelSTT(SpeechToTextEntity):
             if support_barge_in
             else OPTIMAL_STREAM_CHUNK_SIZE
         )
+        defer_continuation_decision = only_after_question and not transcribe_output
+        use_text_stream = transcribe_output or defer_continuation_decision
         response_audio_stream = AudioStream(
             lambda: session_manager.cancel_conversation(self.hass, conversation_id),
-            pause_before_consumer=not transcribe_output,
+            pause_before_consumer=not use_text_stream,
         )
         response_audio_resampler = PCM24kTo16kStreamResampler()
         # Barge-in playback and the bundled 16 kHz sound cues need 16 kHz.
         # Otherwise keep the model's native 24 kHz audio and let Core convert
         # it for the consumer, which preserves the voice's high frequencies.
         native_rate_output = not support_barge_in and not sound_responses_enabled
-        response_text_stream = TextStream() if transcribe_output else None
+        response_text_stream = TextStream() if use_text_stream else None
 
         # The placeholder must carry the turn id: Home Assistant caches TTS
         # audio by message, so a bare placeholder would make later turns
@@ -1209,7 +1227,7 @@ class LiveModelSTT(SpeechToTextEntity):
                                             text_response_parts.clear()
                                             label = f"[Sound: {tool_result['sound']}]"
                                             text_response_parts.append(label)
-                                            if response_text_stream is not None:
+                                            if transcribe_output and response_text_stream is not None:
                                                 response_text_stream.add_chunk(label)
                                             gemini_replied.set()
                                             first_audio.set()
@@ -1259,7 +1277,16 @@ class LiveModelSTT(SpeechToTextEntity):
                                 )
 
                                 function_responses.append(
-                                    LiveToolResponse(tool_name, call_id, tool_result)
+                                    LiveToolResponse(
+                                        tool_name,
+                                        call_id,
+                                        tool_result,
+                                        silent=tool_name
+                                        in (
+                                            END_CONVERSATION_TOOL_NAME,
+                                            KEEP_LISTENING_TOOL_NAME,
+                                        ),
+                                    )
                                 )
 
                             if function_responses:
@@ -1279,7 +1306,7 @@ class LiveModelSTT(SpeechToTextEntity):
 
                         if response.text and not sound_selected:
                             text_response_parts.append(response.text)
-                            if response_text_stream is not None:
+                            if transcribe_output and response_text_stream is not None:
                                 response_text_stream.add_chunk(response.text)
 
                         if response.audio and not sound_selected:
@@ -1377,6 +1404,11 @@ class LiveModelSTT(SpeechToTextEntity):
                                     audio_response_chunk_count,
                                 )
                                 response_audio_stream.finish()
+                                if (
+                                    defer_continuation_decision
+                                    and response_text_stream is not None
+                                ):
+                                    response_text_stream.finish()
                                 continue
                             _LOGGER.warning(
                                 "[turn=%s] turnComplete received; breaking receive loop (audio_chunks=%d text_parts=%d)",
@@ -1444,7 +1476,17 @@ class LiveModelSTT(SpeechToTextEntity):
                 )
                 # HA persistently caches TTS audio by message. A per-turn message
                 # prevents it from replaying an earlier live-model audio stream.
-                tts_message = f"{self.tts_placeholder} {turn_id}"
+                # When follow-up listening is gated on keep_listening without
+                # output transcription, stream a placeholder past HA Core's
+                # streaming threshold so TTS starts immediately while the
+                # conversation stage stays open until turn_complete.
+                tts_message = (
+                    _streaming_tts_placeholder(self.tts_placeholder, turn_id)
+                    if defer_continuation_decision
+                    else f"{self.tts_placeholder} {turn_id}"
+                )
+                if defer_continuation_decision and response_text_stream is not None:
+                    response_text_stream.add_chunk(tts_message)
                 turn_store.add_voice_turn(
                     PipelineTurn(
                         conversation_id=conversation_id,

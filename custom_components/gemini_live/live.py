@@ -14,6 +14,7 @@ class LiveTool:
     name: str
     description: str
     parameters: dict[str, Any] | None = None
+    non_blocking: bool = False
 
 
 @dataclass(slots=True)
@@ -47,6 +48,7 @@ class LiveToolResponse:
     name: str
     call_id: str | None
     response: Any
+    silent: bool = False
 
 
 @dataclass(slots=True)

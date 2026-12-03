@@ -8,9 +8,11 @@ from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from .const import (
-    DEFAULT_THINKING_LEVEL,
-    EXTENDED_THINKING_MODEL,
+    GEMINI_4_DEFAULT_THINKING_LEVEL,
+    default_thinking_level_for_model,
     supports_affective_dialog,
+    supports_thinking_level,
+    thinking_levels_for_model,
 )
 from .live import LiveConfig, LiveEvent, LiveTool, LiveToolCall, LiveToolResponse
 
@@ -29,9 +31,10 @@ _SUPPORTED_SCHEMA_KEYS = {
 
 # Model generations whose default function-calling mode is asynchronous
 # (NON_BLOCKING). The integration executes tools synchronously inside its
-# receive loop, so its tool declarations must opt back into BLOCKING
-# behaviour on these models.
-_ASYNC_FUNCTION_CALLING_MODEL_PREFIXES = ("gemini-3.8",)
+# receive loop in fast/non-thinking mode, so its tool declarations must opt
+# back into BLOCKING behaviour on these models unless background reasoning is
+# active.
+_ASYNC_FUNCTION_CALLING_MODEL_PREFIXES = ("gemini-3.8", "gemini-4")
 
 
 def _uses_async_function_calling(model: str | None) -> bool:
@@ -41,6 +44,22 @@ def _uses_async_function_calling(model: str | None) -> bool:
     return model.startswith(_ASYNC_FUNCTION_CALLING_MODEL_PREFIXES)
 
 
+def _effective_thinking_level(config: LiveConfig) -> str | None:
+    """Return the normalized thinking level for models that support it."""
+    if not supports_thinking_level(config.model):
+        return None
+    levels = thinking_levels_for_model(config.model)
+    if config.thinking_level in levels:
+        return config.thinking_level
+    return default_thinking_level_for_model(config.model)
+
+
+def _uses_extended_thinking(config: LiveConfig) -> bool:
+    """Return whether this session uses background reasoning."""
+    level = _effective_thinking_level(config)
+    return level is not None and level != GEMINI_4_DEFAULT_THINKING_LEVEL
+
+
 async def async_create_gemini_client(
     hass: Any, api_key: str, affective_dialog: bool = False
 ) -> GeminiLiveClient:
@@ -48,12 +67,11 @@ async def async_create_gemini_client(
     from google.genai import types  # noqa: PLC0415
     from google import genai  # noqa: PLC0415
 
-    http_options = None
-    if affective_dialog:
-        # Affective dialog is only accepted on the v1beta endpoint; newer SDK
-        # default versions reject it with "Request contains an invalid
-        # argument" (websocket close 1007).
-        http_options = types.HttpOptions(api_version="v1beta")
+    # google-genai >= 3.0 defaults to v1 for the Gemini Developer API, whereas
+    # the Live API (BidiGenerateContent) and affective dialog are served on
+    # v1beta. Pin v1beta unconditionally so all Live models work reliably.
+    del affective_dialog
+    http_options = types.HttpOptions(api_version="v1beta")
     client = await hass.async_add_executor_job(
         lambda: genai.Client(api_key=api_key, http_options=http_options)
     )
@@ -77,7 +95,8 @@ class _GeminiConnect:
             config=_gemini_config(config),
         )
         self._support_barge_in = config.support_barge_in
-        self._extended_thinking = config.model == EXTENDED_THINKING_MODEL
+        self._extended_thinking = _uses_extended_thinking(config)
+        self._supports_silent_tool_response = _uses_async_function_calling(config.model)
         self._session: GeminiLiveSession | None = None
 
     async def __aenter__(self) -> GeminiLiveSession:
@@ -85,6 +104,7 @@ class _GeminiConnect:
             await self._context.__aenter__(),
             support_barge_in=self._support_barge_in,
             extended_thinking=self._extended_thinking,
+            supports_silent_tool_response=self._supports_silent_tool_response,
         )
         return self._session
 
@@ -100,10 +120,12 @@ class GeminiLiveSession:
         session: Any,
         support_barge_in: bool = False,
         extended_thinking: bool = False,
+        supports_silent_tool_response: bool = False,
     ) -> None:
         self._session = session
         self._support_barge_in = support_barge_in
         self._extended_thinking = extended_thinking
+        self._supports_silent_tool_response = supports_silent_tool_response
         self._audio_activity_started = False
         # Describes the most recent client message handed to the provider, so
         # a transport failure can be attributed to the message that likely
@@ -163,16 +185,17 @@ class GeminiLiveSession:
     ) -> None:
         from google.genai import types  # noqa: PLC0415
 
-        await self._session.send_tool_response(
-            function_responses=[
-                types.FunctionResponse(
-                    name=response.name,
-                    id=response.call_id,
-                    response=response.response,
-                )
-                for response in responses
-            ]
-        )
+        function_responses = []
+        for response in responses:
+            kwargs: dict[str, Any] = {
+                "name": response.name,
+                "id": response.call_id,
+                "response": response.response,
+            }
+            if response.silent and self._supports_silent_tool_response:
+                kwargs["scheduling"] = "SILENT"
+            function_responses.append(types.FunctionResponse(**kwargs))
+        await self._session.send_tool_response(function_responses=function_responses)
         self.last_outgoing = (
             f"tool_response for {[response.name for response in responses]}"
         )
@@ -292,20 +315,30 @@ def _gemini_config(config: LiveConfig) -> dict[str, Any]:
         result.setdefault("generation_config", {})[
             "enable_affective_dialog"
         ] = True
-    if config.model == EXTENDED_THINKING_MODEL:
+    if _uses_extended_thinking(config):
         result["thinking_config"] = {
-            "thinking_level": config.thinking_level or DEFAULT_THINKING_LEVEL
+            "thinking_level": _effective_thinking_level(config)
         }
     if config.search_grounding:
         result.setdefault("tools", []).append({"google_search": {}})
     if config.tools:
-        behavior = (
+        uses_async = _uses_async_function_calling(config.model)
+        default_behavior = (
             "NON_BLOCKING"
-            if config.model == EXTENDED_THINKING_MODEL
-            else "BLOCKING" if _uses_async_function_calling(config.model) else None
+            if _uses_extended_thinking(config)
+            else "BLOCKING" if uses_async else None
         )
         result.setdefault("tools", []).extend(
-            {"function_declarations": [_gemini_tool(tool, behavior)]}
+            {
+                "function_declarations": [
+                    _gemini_tool(
+                        tool,
+                        "NON_BLOCKING"
+                        if tool.non_blocking and uses_async
+                        else default_behavior,
+                    )
+                ]
+            }
             for tool in config.tools
         )
     return result

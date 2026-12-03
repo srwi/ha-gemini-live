@@ -13,7 +13,7 @@ from gemini_live.gemini import (
     _gemini_config,
     async_create_gemini_client,
 )
-from gemini_live.live import LiveConfig, LiveEvent, LiveTool
+from gemini_live.live import LiveConfig, LiveEvent, LiveTool, LiveToolResponse
 
 
 def _make_config(**overrides) -> LiveConfig:
@@ -238,6 +238,115 @@ def test_gemini_config_extended_thinking_uses_non_blocking_tools():
     assert config["thinking_config"] == {"thinking_level": "high"}
 
 
+def test_gemini_config_4_live_minimal_uses_fast_blocking_mode():
+    for thinking_level in (None, "minimal"):
+        config = _gemini_config(
+            _make_config(
+                model="gemini-4-live",
+                thinking_level=thinking_level,
+                tools=[
+                    LiveTool("my_tool", "does things"),
+                    LiveTool("keep_listening", "keep mic open", non_blocking=True),
+                ],
+            )
+        )
+
+        normal_decl = config["tools"][0]["function_declarations"][0]
+        control_decl = config["tools"][1]["function_declarations"][0]
+        assert normal_decl["behavior"] == "BLOCKING"
+        assert control_decl["behavior"] == "NON_BLOCKING"
+        assert "thinking_config" not in config
+
+
+def test_gemini_config_legacy_control_tool_omits_behavior():
+    config = _gemini_config(
+        _make_config(
+            model="gemini-3.1-flash-live-preview",
+            tools=[LiveTool("keep_listening", "keep mic open", non_blocking=True)],
+        )
+    )
+
+    declaration = config["tools"][0]["function_declarations"][0]
+    assert "behavior" not in declaration
+
+
+async def test_gemini_silent_tool_response_uses_silent_scheduling_on_async_models():
+    sdk = SimpleNamespace(send_tool_response=AsyncMock())
+    client = GeminiLiveClient(_FakeSDKClient(sdk))
+
+    async with client.connect(_make_config(model="gemini-4-live")) as session:
+        await session.send_tool_responses(
+            [
+                LiveToolResponse("keep_listening", "id-1", {"success": True}, silent=True),
+                LiveToolResponse("my_tool", "id-2", {"ok": True}),
+            ]
+        )
+
+    sdk.send_tool_response.assert_awaited_once_with(
+        function_responses=[
+            types.FunctionResponse(
+                name="keep_listening",
+                id="id-1",
+                response={"success": True},
+                scheduling="SILENT",
+            ),
+            types.FunctionResponse(
+                name="my_tool",
+                id="id-2",
+                response={"ok": True},
+            ),
+        ]
+    )
+
+    legacy_sdk = SimpleNamespace(send_tool_response=AsyncMock())
+    legacy_client = GeminiLiveClient(_FakeSDKClient(legacy_sdk))
+    async with legacy_client.connect(
+        _make_config(model="gemini-3.1-flash-live-preview")
+    ) as session:
+        await session.send_tool_responses(
+            [LiveToolResponse("keep_listening", "id-1", {"success": True}, silent=True)]
+        )
+
+    legacy_sdk.send_tool_response.assert_awaited_once_with(
+        function_responses=[
+            types.FunctionResponse(
+                name="keep_listening",
+                id="id-1",
+                response={"success": True},
+            )
+        ]
+    )
+
+
+def test_gemini_config_4_live_reasoning_uses_non_blocking_tools():
+    for thinking_level in ("low", "medium", "high"):
+        config = _gemini_config(
+            _make_config(
+                model="gemini-4-live",
+                thinking_level=thinking_level,
+                tools=[LiveTool("my_tool", "does things")],
+            )
+        )
+
+        declaration = config["tools"][0]["function_declarations"][0]
+        assert declaration["behavior"] == "NON_BLOCKING"
+        assert config["thinking_config"] == {"thinking_level": thinking_level}
+
+
+def test_gemini_config_extended_thinking_normalizes_minimal_fallback():
+    config = _gemini_config(
+        _make_config(
+            model="gemini-3.8-live-extended-thinking",
+            thinking_level="minimal",
+            tools=[LiveTool("my_tool", "does things")],
+        )
+    )
+
+    declaration = config["tools"][0]["function_declarations"][0]
+    assert declaration["behavior"] == "NON_BLOCKING"
+    assert config["thinking_config"] == {"thinking_level": "low"}
+
+
 def test_gemini_config_search_grounding_combines_with_function_tools():
     config = _gemini_config(
         _make_config(
@@ -271,6 +380,7 @@ def test_gemini_config_affective_dialog_only_for_25_native_audio():
     assert "generation_config" not in disabled
 
     for model in (
+        "gemini-4-live",
         "gemini-3.8-live",
         "gemini-3.8-live-extended-thinking",
         "gemini-3.1-flash-live-preview",
@@ -282,12 +392,12 @@ def test_gemini_config_affective_dialog_only_for_25_native_audio():
 
 
 async def test_gemini_client_pins_v1beta(monkeypatch):
-    captured = {}
+    captured = []
 
     class _FakeHttpOptions:
         def __init__(self, api_version=None):
             self.api_version = api_version
-            captured["api_version"] = api_version
+            captured.append(api_version)
 
     class _FakeClient:
         def __init__(self, api_key=None, http_options=None):
@@ -314,12 +424,13 @@ async def test_gemini_client_pins_v1beta(monkeypatch):
     assert isinstance(client, GeminiLiveClient)
     assert client._client.api_key == "test-key"
     assert client._client.http_options is not None
-    assert captured["api_version"] == "v1beta"
+    assert captured[-1] == "v1beta"
 
     client = await async_create_gemini_client(_Hass(), "test-key")
 
     assert isinstance(client, GeminiLiveClient)
-    assert client._client.http_options is None
+    assert client._client.http_options is not None
+    assert captured[-1] == "v1beta"
 
 
 async def test_gemini_interrupted_event_is_normalized():
@@ -391,6 +502,45 @@ async def test_extended_thinking_waits_until_interaction_is_idle():
 
     assert events == [LiveEvent(turn_complete=True)]
     assert sdk_session.receive_count == 2
+
+
+async def test_gemini_4_live_connect_toggles_extended_thinking_by_level():
+    in_progress_turns = [
+        [
+            _sdk_response(
+                _server_content(
+                    turn_complete=True,
+                    interaction_status="IN_PROGRESS",
+                )
+            )
+        ],
+        [
+            _sdk_response(
+                _server_content(
+                    turn_complete=True,
+                    interaction_status="IDLE",
+                )
+            )
+        ],
+    ]
+
+    fast_sdk = _TurnBoundedFakeSDKSession(in_progress_turns)
+    fast_client = GeminiLiveClient(_FakeSDKClient(fast_sdk))
+    async with fast_client.connect(
+        _make_config(model="gemini-4-live", thinking_level="minimal")
+    ) as session:
+        events = await _collect(session)
+    assert events == [LiveEvent(turn_complete=True)]
+    assert fast_sdk.receive_count == 1
+
+    reasoning_sdk = _TurnBoundedFakeSDKSession(in_progress_turns)
+    reasoning_client = GeminiLiveClient(_FakeSDKClient(reasoning_sdk))
+    async with reasoning_client.connect(
+        _make_config(model="gemini-4-live", thinking_level="medium")
+    ) as session:
+        events = await _collect(session)
+    assert events == [LiveEvent(turn_complete=True)]
+    assert reasoning_sdk.receive_count == 2
 
 
 async def test_gemini_server_content_without_interrupted_attribute():

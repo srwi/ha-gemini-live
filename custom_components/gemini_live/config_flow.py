@@ -46,7 +46,6 @@ from .const import (
     DEFAULT_SEARCH_GROUNDING,
     DEFAULT_SUPPORT_BARGE_IN,
     DEFAULT_TEMPLATE_REFRESH_SECONDS,
-    DEFAULT_THINKING_LEVEL,
     DEFAULT_TRANSCRIBE_GEMINI,
     DEFAULT_TRANSCRIBE_GPT,
     DEFAULT_VOICE,
@@ -79,9 +78,10 @@ from .const import (
     PROVIDER_GEMINI,
     PROVIDER_OPENAI,
     PROVIDER_PERSONAPLEX,
-    THINKING_LEVELS,
+    default_thinking_level_for_model,
     supports_affective_dialog,
     supports_thinking_level,
+    thinking_levels_for_model,
 )
 from .elevenlabs import (
     ElevenLabsAgentsError,
@@ -436,15 +436,18 @@ def _provider_schema(
         provider == PROVIDER_GEMINI
         and supports_thinking_level(current.get(CONF_MODEL))
     ):
+        selected_model = current.get(CONF_MODEL)
+        thinking_levels = thinking_levels_for_model(selected_model)
+        default_level = default_thinking_level_for_model(selected_model)
+        current_level = current.get(CONF_THINKING_LEVEL, default_level)
+        if current_level not in thinking_levels:
+            current_level = default_level
         fields[
             vol.Optional(
                 CONF_THINKING_LEVEL,
-                default=current.get(
-                    CONF_THINKING_LEVEL,
-                    DEFAULT_THINKING_LEVEL,
-                ),
+                default=current_level,
             )
-        ] = _model_selector(THINKING_LEVELS)
+        ] = _model_selector(thinking_levels)
     if provider == PROVIDER_GEMINI:
         fallback_options = [
             selector.SelectOptionDict(value=_FALLBACK_DISABLED, label="None (disabled)"),
@@ -520,7 +523,12 @@ def _needs_model_specific_refresh(user_input: dict[str, Any]) -> bool:
     """Return whether a newly selected model needs its settings form shown."""
     model = user_input.get(CONF_MODEL)
     return (
-        supports_thinking_level(model) and CONF_THINKING_LEVEL not in user_input
+        supports_thinking_level(model)
+        and (
+            CONF_THINKING_LEVEL not in user_input
+            or user_input[CONF_THINKING_LEVEL]
+            not in thinking_levels_for_model(model)
+        )
     ) or (supports_affective_dialog(model) and CONF_AFFECTIVE_DIALOG not in user_input)
 
 
