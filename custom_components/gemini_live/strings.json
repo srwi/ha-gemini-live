@@ -4,15 +4,20 @@
     "step": {
       "user": {
         "title": "Choose a live model provider",
-        "description": "Choose Google Gemini Live, OpenAI GPT Realtime, or QwenCloud Omni Realtime for the Home Assistant voice pipeline.",
+        "description": "Choose which service to use for the Home Assistant voice pipeline.",
         "data": {
           "provider": "Provider"
         }
       },
       "provider": {
         "title": "Connect to {provider}",
-        "description": "Enter the provider API key and choose how the live model should respond.",
+        "description": "Enter the provider credentials and choose how the live model should respond.",
         "data": {
+          "aws_access_key_id": "AWS access key ID",
+          "aws_secret_access_key": "AWS secret access key",
+          "aws_session_token": "AWS session token",
+          "aws_region": "AWS region",
+          "transcribe_nova": "Transcribe Amazon Nova",
           "api_key": "API key",
           "model": "Live model",
           "voice": "Voice",
@@ -34,6 +39,10 @@
           "transcribe_elevenlabs": "Transcribe ElevenLabs"
         },
         "data_description": {
+          "aws_access_key_id": "Use an IAM identity with permission to invoke the selected Bedrock model. Audio, text, Home Assistant tool schemas, and tool results are sent to Bedrock.",
+          "aws_session_token": "Supply the session token when using temporary AWS credentials.",
+          "aws_region": "Choose a region where the selected Nova Sonic model is available to your AWS account.",
+          "transcribe_nova": "Stream the spoken-response transcript from Amazon Nova Sonic into Home Assistant.",
           "api_key": "Audio, text, Home Assistant tool schemas, and tool results are sent to the selected provider.",
           "model": "Realtime audio model used for voice and typed conversations. After a model change, the form may refresh once to show only settings supported by that model. For ElevenLabs Agents, this is the LLM the agent uses; any model ID from the ElevenLabs Agents documentation can be entered.",
           "voice": "Built-in voice used for spoken replies. For ElevenLabs Agents, your account's voices are listed after the API key has been checked.",
@@ -73,6 +82,11 @@
         "title": "Reconfigure live model",
         "description": "Update the provider connection and response settings.",
         "data": {
+          "aws_access_key_id": "AWS access key ID",
+          "aws_secret_access_key": "AWS secret access key",
+          "aws_session_token": "AWS session token",
+          "aws_region": "AWS region",
+          "transcribe_nova": "Transcribe Amazon Nova",
           "api_key": "API key",
           "model": "Live model",
           "voice": "Voice",
@@ -94,6 +108,10 @@
           "transcribe_elevenlabs": "Transcribe ElevenLabs"
         },
         "data_description": {
+          "aws_access_key_id": "Use an IAM identity with permission to invoke the selected Bedrock model. Audio, text, Home Assistant tool schemas, and tool results are sent to Bedrock.",
+          "aws_session_token": "Supply the session token when using temporary AWS credentials.",
+          "aws_region": "Choose a region where the selected Nova Sonic model is available to your AWS account.",
+          "transcribe_nova": "Stream the spoken-response transcript from Amazon Nova Sonic into Home Assistant.",
           "model": "After a model change, the form may refresh once to show only settings supported by that model. For ElevenLabs Agents, this is the LLM the agent uses; any model ID from the ElevenLabs Agents documentation can be entered.",
           "system_instruction": "Optional custom personality and behavior. Supports Home Assistant Jinja2 templates (for example, live sensor states). Home Assistant's Assist tool instructions are appended automatically.",
           "template_refresh_seconds": "Minimum seconds after the last turn before a changed system-instruction template opens a fresh session. Keeps short-term memory intact within this window and during active follow-ups. Set to 0 to always refresh.",
@@ -138,6 +156,11 @@
         "title": "Live model options",
         "description": "Update the provider connection and response settings.",
         "data": {
+          "aws_access_key_id": "AWS access key ID",
+          "aws_secret_access_key": "AWS secret access key",
+          "aws_session_token": "AWS session token",
+          "aws_region": "AWS region",
+          "transcribe_nova": "Transcribe Amazon Nova",
           "api_key": "API key",
           "model": "Live model",
           "voice": "Voice",
@@ -159,6 +182,10 @@
           "transcribe_elevenlabs": "Transcribe ElevenLabs"
         },
         "data_description": {
+          "aws_access_key_id": "Use an IAM identity with permission to invoke the selected Bedrock model. Audio, text, Home Assistant tool schemas, and tool results are sent to Bedrock.",
+          "aws_session_token": "Supply the session token when using temporary AWS credentials.",
+          "aws_region": "Choose a region where the selected Nova Sonic model is available to your AWS account.",
+          "transcribe_nova": "Stream the spoken-response transcript from Amazon Nova Sonic into Home Assistant.",
           "model": "After a model change, the form may refresh once to show only settings supported by that model. For ElevenLabs Agents, this is the LLM the agent uses; any model ID from the ElevenLabs Agents documentation can be entered.",
           "system_instruction": "Optional custom personality and behavior. Supports Home Assistant Jinja2 templates (for example, live sensor states). Home Assistant's Assist tool instructions are appended automatically.",
           "template_refresh_seconds": "Minimum seconds after the last turn before a changed system-instruction template opens a fresh session. Keeps short-term memory intact within this window and during active follow-ups. Set to 0 to always refresh.",

@@ -2,6 +2,14 @@
 
 All notable changes to Gemini Live for Home Assistant are documented here.
 
+## Unreleased
+
+- Added **Amazon Nova (Bedrock)** as an Assist provider. Nova 2.5 Sonic is the
+  default, and Nova 2 Sonic is also available. Both models support voice and
+  typed turns, streamed spoken replies, and Home Assistant tool calls. Setup
+  uses AWS IAM credentials and a supported Bedrock region.
+  [Issue #23](https://github.com/matt123p/ha-gemini-live/issues/23)
+
 ## 1.0.13
 
 - Added an optional **Listen for a follow-up only when the model needs more info**

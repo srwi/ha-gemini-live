@@ -40,6 +40,7 @@ from .gemini import GeminiLiveClient, async_create_gemini_client
 from .live import LiveConfig, LiveTool, LiveToolResponse
 from .const import (
     CONF_API_KEY,
+    CONF_AWS_SECRET_ACCESS_KEY,
     CONF_AFFECTIVE_DIALOG,
     CONF_DETAILED_LOGGING,
     CONF_ENCOURAGE_WEB_SEARCH,
@@ -57,6 +58,7 @@ from .const import (
     CONF_THINKING_LEVEL,
     CONF_TRANSCRIBE_GEMINI,
     CONF_TRANSCRIBE_GPT,
+    CONF_TRANSCRIBE_NOVA,
     CONF_VOICE,
     DEFAULT_AFFECTIVE_DIALOG,
     DEFAULT_FALLBACK_MODEL,
@@ -75,8 +77,10 @@ from .const import (
     GEMINI_LIVE_TTS_PLACEHOLDER,
     GEMINI_SESSION_MANAGER_KEY,
     GEMINI_TURN_STORE_KEY,
+    NOVA_SUPPORTED_LANGUAGES,
     OPENAI_SYSTEM_INSTRUCTION,
     PROVIDER_GEMINI,
+    PROVIDER_NOVA,
     PROVIDER_OPENAI,
     PROVIDER_QWEN,
     PROVIDER_ELEVENLABS,
@@ -92,6 +96,7 @@ from .const import (
     SUPPORTED_LANGUAGES,
 )
 from .openai import OpenAIRealtimeClient
+from .nova import NovaBedrockClient
 from .qwen import QwenRealtimeClient
 from .elevenlabs import ElevenLabsAgentsClient
 from .sounds import (
@@ -563,6 +568,7 @@ async def async_setup_entry(
     entity_class = {
         PROVIDER_OPENAI: GPTRealtimeSTT,
         PROVIDER_QWEN: QwenRealtimeSTT,
+        PROVIDER_NOVA: NovaBedrockSTT,
         PROVIDER_ELEVENLABS: ElevenLabsAgentsSTT,
     }.get(provider, GeminiLiveSTT)
     async_add_entities([entity_class(config_entry)])
@@ -583,6 +589,7 @@ class LiveModelSTT(SpeechToTextEntity):
     turn_store_key = GEMINI_TURN_STORE_KEY
     tts_placeholder = GEMINI_LIVE_TTS_PLACEHOLDER
     transcribe_config_key = "transcribe_output"
+    credential_config_key = CONF_API_KEY
     default_transcribe = True
     default_system_instruction = DEFAULT_SYSTEM_INSTRUCTION
     supported_language_codes = SUPPORTED_LANGUAGES
@@ -1893,7 +1900,7 @@ class LiveModelSTT(SpeechToTextEntity):
         """Send the audio stream directly to the configured live model."""
         turn_id = uuid4().hex[:8]
         config = {**self.entry.data, **self.entry.options}
-        api_key = config.get(CONF_API_KEY)
+        api_key = config.get(self.credential_config_key)
         model = config.get(CONF_MODEL)
         voice = config.get(CONF_VOICE)
         custom_instruction = config.get(CONF_SYSTEM_INSTRUCTION, "")
@@ -1928,7 +1935,7 @@ class LiveModelSTT(SpeechToTextEntity):
         )
 
         if not api_key:
-            _LOGGER.error("API key not configured for %s", self.integration_name)
+            _LOGGER.error("Credentials not configured for %s", self.integration_name)
             return SpeechResult(None, SpeechResultState.ERROR)
 
         return await self._async_process_audio_stream_sdk(
@@ -1998,6 +2005,19 @@ class QwenRealtimeSTT(LiveModelSTT):
 
     async def _async_create_client(self, api_key: str) -> QwenRealtimeClient:
         return QwenRealtimeClient(async_get_clientsession(self.hass), api_key)
+
+
+class NovaBedrockSTT(LiveModelSTT):
+    """Stream a Home Assistant voice turn through Amazon Nova Sonic."""
+
+    integration_name = "Amazon Nova Sonic"
+    credential_config_key = CONF_AWS_SECRET_ACCESS_KEY
+    transcribe_config_key = CONF_TRANSCRIBE_NOVA
+    default_transcribe = False
+    supported_language_codes = NOVA_SUPPORTED_LANGUAGES
+
+    async def _async_create_client(self, api_key: str) -> NovaBedrockClient:
+        return NovaBedrockClient(self.hass, {**self.entry.data, **self.entry.options})
 
 
 class ElevenLabsAgentsSTT(LiveModelSTT):
