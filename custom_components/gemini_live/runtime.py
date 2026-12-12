@@ -504,6 +504,10 @@ class LiveSessionManager:
         """Keep listening after the current reply (the model asked a question)."""
         self._listen_requested.add(conversation_id)
 
+    def cancel_listen_request(self, conversation_id: str) -> None:
+        """Clear a follow-up listen request for the current turn."""
+        self._listen_requested.discard(conversation_id)
+
     def is_follow_up_expected(self, conversation_id: str) -> bool:
         """Return whether the previous turn explicitly requested follow-up listening."""
         return conversation_id in self._listen_requested

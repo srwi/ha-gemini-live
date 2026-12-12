@@ -216,17 +216,21 @@ _END_CONVERSATION_INSTRUCTION = (
 
 _KEEP_LISTENING_INSTRUCTION = (
     "Home Assistant stops listening after each reply unless you ask it not to. "
-    f"If your reply asks the user a question they need to answer, call "
+    f"If your reply asks the user a direct question they need to answer, call "
     f"{KEEP_LISTENING_TOOL_NAME} FIRST, before speaking, so the microphone stays "
-    "open for their answer. Do not call it for replies that don't ask anything."
+    "open for their answer. NEVER call it after completing a smart-home device or "
+    "timer action, or when answering a direct status query with a statement or "
+    "acknowledgement, unless an action failed or was ambiguous and you must ask "
+    "a clarifying question."
 )
 
 _KEEP_LISTENING_TOOL = LiveTool(
     name=KEEP_LISTENING_TOOL_NAME,
     description=(
-        "Call this BEFORE speaking a reply that asks the user a question, so Home "
-        "Assistant keeps the microphone open for their answer. Do not call it for "
-        "replies that don't ask anything."
+        "Call this BEFORE speaking ONLY when your reply asks the user a direct "
+        "question they need to answer, so Home Assistant keeps the microphone "
+        "open. Do NOT call it for completed smart-home actions, acknowledgements, "
+        "or status statements that do not ask a question."
     ),
     parameters={
         "type": "object",
@@ -289,6 +293,25 @@ def _first_active_pcm_offset(
         if sample > threshold or sample < -threshold:
             return idx * 2
     return None
+
+
+def _is_clean_action_done_result(tool_result: Any) -> bool:
+    """Return whether a tool result represents a cleanly completed HA action."""
+    if not isinstance(tool_result, dict):
+        return False
+    if tool_result.get("error"):
+        return False
+    if tool_result.get("response_type") != "action_done":
+        return False
+    data = tool_result.get("data")
+    if isinstance(data, dict) and data.get("failed"):
+        return False
+    return True
+
+
+def _tool_result_allows_followup_question(tool_result: Any) -> bool:
+    """Return whether a tool result may legitimately lead to a follow-up question."""
+    return not _is_clean_action_done_result(tool_result)
 
 
 def _is_search_tool_name(name: str) -> bool:
@@ -1229,6 +1252,24 @@ class LiveModelSTT(SpeechToTextEntity):
                 nonlocal connection_closed
                 nonlocal no_speech_detected
                 replacement_response_pending = False
+                keep_listening_called = False
+                clean_action_completed = False
+                followup_worthy_tool_seen = False
+
+                def maybe_suppress_spurious_keep_listening() -> None:
+                    if (
+                        only_after_question
+                        and keep_listening_called
+                        and clean_action_completed
+                        and not followup_worthy_tool_seen
+                        and "?" not in "".join(text_response_parts)
+                    ):
+                        session_manager.cancel_listen_request(conversation_id)
+                        _LOGGER.debug(
+                            "[turn=%s] suppressed spurious keep_listening after completed action_done tool call",
+                            turn_id,
+                        )
+
                 try:
                     _LOGGER.warning("[turn=%s] receive_responses started", turn_id)
                     async for response in session.receive():
@@ -1340,6 +1381,7 @@ class LiveModelSTT(SpeechToTextEntity):
                                         "conversation_ended": True,
                                     }
                                 elif tool_name == KEEP_LISTENING_TOOL_NAME:
+                                    keep_listening_called = True
                                     session_manager.request_listen(conversation_id)
                                     tool_result = {"success": True, "will_listen": True}
                                 elif tool_name == PLAY_SOUND_TOOL_NAME:
@@ -1398,6 +1440,17 @@ class LiveModelSTT(SpeechToTextEntity):
                                 else:
                                     tool_result = {"error": "HA LLM API not available"}
                                 tool_result = _validate_tool_results(tool_result)
+                                if tool_name not in (
+                                    END_CONVERSATION_TOOL_NAME,
+                                    KEEP_LISTENING_TOOL_NAME,
+                                    PLAY_SOUND_TOOL_NAME,
+                                ):
+                                    if _is_clean_action_done_result(tool_result):
+                                        clean_action_completed = True
+                                    elif _tool_result_allows_followup_question(
+                                        tool_result
+                                    ):
+                                        followup_worthy_tool_seen = True
 
                                 _LOGGER.debug(
                                     "[turn=%s] LLM tool response name=%s id=%s response=%r",
@@ -1440,6 +1493,7 @@ class LiveModelSTT(SpeechToTextEntity):
                                     turn_id,
                                     len(function_responses),
                                 )
+                            maybe_suppress_spurious_keep_listening()
 
                         last_response_activity = time.monotonic()
 
@@ -1469,6 +1523,7 @@ class LiveModelSTT(SpeechToTextEntity):
                                 if native_rate_output
                                 else response_audio_resampler.process(response.audio)
                             )
+                            maybe_suppress_spurious_keep_listening()
                             first_audio.set()
 
                         if (
@@ -1524,6 +1579,7 @@ class LiveModelSTT(SpeechToTextEntity):
                                     turn_id,
                                 )
                                 continue
+                            maybe_suppress_spurious_keep_listening()
                             await response_audio_stream.add_chunk(
                                 response_audio_resampler.flush()
                             )

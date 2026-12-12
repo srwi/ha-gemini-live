@@ -70,9 +70,11 @@ from .stt import (
     _add_search_tool_instruction,
     _clear_api_issues,
     _format_tools_for_live,
+    _is_clean_action_done_result,
     _is_connection_closed_ok,
     _render_system_instruction,
     _report_api_error,
+    _tool_result_allows_followup_question,
     _user_visible_api_error,
     _validate_tool_results,
 )
@@ -348,6 +350,10 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
         resampled_pcm_chunks: list[bytes] = []
         wav_data = b""
         sound_selected = False
+        only_after_question = follow_up_only_after_question(config)
+        keep_listening_called = False
+        clean_action_completed = False
+        followup_worthy_tool_seen = False
         sound_responses_enabled = bool(
             config.get(CONF_ENABLE_SOUND_RESPONSES, DEFAULT_ENABLE_SOUND_RESPONSES)
         )
@@ -399,6 +405,7 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
                                         "conversation_ended": True,
                                     }
                                 elif tool_name == KEEP_LISTENING_TOOL_NAME:
+                                    keep_listening_called = True
                                     session_manager.request_listen(conversation_id)
                                     tool_result = {"success": True, "will_listen": True}
                                 elif tool_name == PLAY_SOUND_TOOL_NAME:
@@ -441,6 +448,17 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
                                 else:
                                     tool_result = {"error": "HA LLM API not available"}
                                 tool_result = _validate_tool_results(tool_result)
+                                if tool_name not in (
+                                    END_CONVERSATION_TOOL_NAME,
+                                    KEEP_LISTENING_TOOL_NAME,
+                                    PLAY_SOUND_TOOL_NAME,
+                                ):
+                                    if _is_clean_action_done_result(tool_result):
+                                        clean_action_completed = True
+                                    elif _tool_result_allows_followup_question(
+                                        tool_result
+                                    ):
+                                        followup_worthy_tool_seen = True
 
                                 _LOGGER.debug(
                                     "[turn=%s] LLM tool response name=%s id=%s response=%r",
@@ -524,6 +542,18 @@ class LiveModelConversationAgent(conversation.ConversationEntity):
                 return None
 
         assistant_text = "".join(text_response_parts)
+        if (
+            only_after_question
+            and keep_listening_called
+            and clean_action_completed
+            and not followup_worthy_tool_seen
+            and "?" not in assistant_text
+        ):
+            session_manager.cancel_listen_request(conversation_id)
+            _LOGGER.debug(
+                "[turn=%s] suppressed spurious keep_listening after completed action_done tool call",
+                turn_id,
+            )
 
         if not assistant_text:
             if conversation_ended:
