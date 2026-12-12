@@ -125,6 +125,17 @@ OPTIMAL_STREAM_CHUNK_SIZE = 3200
 # so user speech is forwarded to the provider with less interruption latency.
 BARGE_IN_STREAM_CHUNK_SIZE = 1280
 
+# Leading digital-zero padding sent by satellites to clear HA Core's 760 ms
+# pymicro-vad startup blind window (800 ms = 25600 bytes at 16 kHz s16le).
+LEADING_ZERO_SAMPLE_THRESHOLD = 1
+MAX_LEADING_ZERO_BYTES = 25600
+LEADING_PREROLL_BYTES = 2560
+LEADING_ZERO_HOLD_TIMEOUT = 0.03
+
+# Clean trailing silence appended before manual ActivityEnd so abrupt HA VAD
+# cutoffs on room-noise transients still present a clear acoustic boundary.
+TRAILING_SILENCE_BYTES = 6400
+
 _SEARCH_TOOL_HINTS = ("search", "web", "google")
 
 _SEARCH_TOOL_INSTRUCTION = (
@@ -264,6 +275,20 @@ _END_CONVERSATION_TOOL = LiveTool(
     },
     non_blocking=True,
 )
+
+
+def _first_active_pcm_offset(
+    pcm: bytes, threshold: int = LEADING_ZERO_SAMPLE_THRESHOLD
+) -> int | None:
+    """Return the byte offset of the first 16-bit PCM sample exceeding threshold."""
+    sample_count = len(pcm) // 2
+    if sample_count == 0:
+        return None
+    samples = struct.unpack_from(f"<{sample_count}h", pcm)
+    for idx, sample in enumerate(samples):
+        if sample > threshold or sample < -threshold:
+            return idx * 2
+    return None
 
 
 def _is_search_tool_name(name: str) -> bool:
@@ -1002,52 +1027,25 @@ class LiveModelSTT(SpeechToTextEntity):
                     diagnostics_enabled = _LOGGER.isEnabledFor(logging.DEBUG)
                     pcm_for_diag: list[bytes] = []
                     chunk_count = 0
+                    leading_hold_active = not support_barge_in
+                    held_zero_bytes = 0
+                    odd_byte = b""
 
                     _LOGGER.warning("[turn=%s] send_audio task spawned", turn_id)
 
-                    async for chunk in stream:
-                        if not chunk:
-                            continue
-                        if first_chunk:
-                            first_chunk = False
-                            if chunk[:4] == b"RIFF":
-                                data_offset = chunk.find(b"data")
-                                if data_offset != -1:
-                                    chunk = chunk[data_offset + 8 :]
-
-                        audio_buffer.extend(chunk)
-
-                        while len(audio_buffer) >= stream_chunk_size:
-                            dispatch_chunk = bytes(audio_buffer[:stream_chunk_size])
-                            del audio_buffer[:stream_chunk_size]
-
-                            chunk_count += 1
-                            if diagnostics_enabled:
-                                pcm_for_diag.append(dispatch_chunk)
-                            _LOGGER.debug(
-                                "[turn=%s] Shipping optimized media chunk %d (%d bytes)",
-                                turn_id,
-                                chunk_count,
-                                len(dispatch_chunk),
-                            )
-                            _LOGGER.debug(
-                                "[turn=%s] sending audio_pcm_16k chunk_size=%d",
-                                turn_id,
-                                len(dispatch_chunk),
-                            )
-                            if can_fallback and replay_pcm_bytes < max_replay_bytes:
-                                replay_pcm_chunks.append(dispatch_chunk)
-                                replay_pcm_bytes += len(dispatch_chunk)
-                            await session.send_audio(dispatch_chunk)
-                            audio_sent = True
-
-                    if len(audio_buffer) > 0:
+                    async def dispatch_chunk_bytes(dispatch_chunk: bytes) -> None:
+                        nonlocal audio_sent, chunk_count, replay_pcm_bytes
                         chunk_count += 1
-                        dispatch_chunk = bytes(audio_buffer)
                         if diagnostics_enabled:
                             pcm_for_diag.append(dispatch_chunk)
                         _LOGGER.debug(
-                            "[turn=%s] flushing trailing audio chunk size=%d",
+                            "[turn=%s] Shipping optimized media chunk %d (%d bytes)",
+                            turn_id,
+                            chunk_count,
+                            len(dispatch_chunk),
+                        )
+                        _LOGGER.debug(
+                            "[turn=%s] sending audio_pcm_16k chunk_size=%d",
                             turn_id,
                             len(dispatch_chunk),
                         )
@@ -1056,6 +1054,140 @@ class LiveModelSTT(SpeechToTextEntity):
                             replay_pcm_bytes += len(dispatch_chunk)
                         await session.send_audio(dispatch_chunk)
                         audio_sent = True
+
+                    async def flush_buffer(*, flush_all: bool = False) -> None:
+                        while len(audio_buffer) >= stream_chunk_size:
+                            dispatch_chunk = bytes(audio_buffer[:stream_chunk_size])
+                            del audio_buffer[:stream_chunk_size]
+                            await dispatch_chunk_bytes(dispatch_chunk)
+                        if flush_all and len(audio_buffer) > 0:
+                            dispatch_chunk = bytes(audio_buffer)
+                            audio_buffer.clear()
+                            _LOGGER.debug(
+                                "[turn=%s] flushing trailing audio chunk size=%d",
+                                turn_id,
+                                len(dispatch_chunk),
+                            )
+                            await dispatch_chunk_bytes(dispatch_chunk)
+
+                    stream_iter = aiter(stream)
+                    pending_chunk_task: asyncio.Task[bytes] | None = None
+                    try:
+                        while True:
+                            if pending_chunk_task is None:
+                                pending_chunk_task = asyncio.create_task(
+                                    anext(stream_iter)
+                                )
+                            if leading_hold_active and held_zero_bytes > 0:
+                                done_chunks, _ = await asyncio.wait(
+                                    [pending_chunk_task],
+                                    timeout=LEADING_ZERO_HOLD_TIMEOUT,
+                                )
+                                if not done_chunks:
+                                    leading_hold_active = False
+                                    flush_zeros = min(
+                                        held_zero_bytes,
+                                        max(LEADING_PREROLL_BYTES, stream_chunk_size),
+                                    )
+                                    audio_buffer.extend(b"\x00" * flush_zeros)
+                                    if odd_byte:
+                                        audio_buffer.extend(odd_byte)
+                                        odd_byte = b""
+                                    held_zero_bytes = 0
+                                    await flush_buffer()
+                                    continue
+                            try:
+                                chunk = await pending_chunk_task
+                            except StopAsyncIteration:
+                                pending_chunk_task = None
+                                break
+                            pending_chunk_task = None
+
+                            if not chunk:
+                                continue
+                            if first_chunk:
+                                first_chunk = False
+                                if chunk[:4] == b"RIFF":
+                                    data_offset = chunk.find(b"data")
+                                    if data_offset != -1:
+                                        chunk = chunk[data_offset + 8 :]
+                                        if not chunk:
+                                            continue
+
+                            if leading_hold_active:
+                                data = odd_byte + chunk
+                                if len(data) % 2:
+                                    odd_byte = data[-1:]
+                                    data = data[:-1]
+                                else:
+                                    odd_byte = b""
+                                active_offset = _first_active_pcm_offset(data)
+                                if active_offset is not None:
+                                    total_zeros = held_zero_bytes + active_offset
+                                    preroll = min(total_zeros, LEADING_PREROLL_BYTES)
+                                    if total_zeros > preroll:
+                                        _LOGGER.debug(
+                                            "[turn=%s] stripped %d bytes of leading VAD zero padding (kept %d bytes pre-roll)",
+                                            turn_id,
+                                            total_zeros - preroll,
+                                            preroll,
+                                        )
+                                    audio_buffer.extend(b"\x00" * preroll)
+                                    audio_buffer.extend(data[active_offset:])
+                                    if odd_byte:
+                                        audio_buffer.extend(odd_byte)
+                                        odd_byte = b""
+                                    leading_hold_active = False
+                                    held_zero_bytes = 0
+                                else:
+                                    held_zero_bytes += len(data)
+                                    if held_zero_bytes >= MAX_LEADING_ZERO_BYTES:
+                                        excess = (
+                                            held_zero_bytes - MAX_LEADING_ZERO_BYTES
+                                        )
+                                        _LOGGER.debug(
+                                            "[turn=%s] stripped %d bytes of leading VAD zero padding",
+                                            turn_id,
+                                            MAX_LEADING_ZERO_BYTES
+                                            - LEADING_PREROLL_BYTES,
+                                        )
+                                        audio_buffer.extend(
+                                            b"\x00" * (LEADING_PREROLL_BYTES + excess)
+                                        )
+                                        if odd_byte:
+                                            audio_buffer.extend(odd_byte)
+                                            odd_byte = b""
+                                        leading_hold_active = False
+                                        held_zero_bytes = 0
+                            else:
+                                audio_buffer.extend(chunk)
+
+                            await flush_buffer()
+                    finally:
+                        if pending_chunk_task is not None and not pending_chunk_task.done():
+                            pending_chunk_task.cancel()
+                            try:
+                                await pending_chunk_task
+                            except (asyncio.CancelledError, StopAsyncIteration):
+                                pass
+
+                    if leading_hold_active and (held_zero_bytes > 0 or odd_byte):
+                        flush_zeros = min(
+                            held_zero_bytes,
+                            max(LEADING_PREROLL_BYTES, stream_chunk_size),
+                        )
+                        audio_buffer.extend(b"\x00" * flush_zeros)
+                        if odd_byte:
+                            audio_buffer.extend(odd_byte)
+                            odd_byte = b""
+                        leading_hold_active = False
+                        held_zero_bytes = 0
+
+                    await flush_buffer(flush_all=True)
+
+                    if audio_sent and not support_barge_in and TRAILING_SILENCE_BYTES > 0:
+                        audio_buffer.extend(b"\x00" * TRAILING_SILENCE_BYTES)
+                        await flush_buffer(flush_all=True)
 
                     if diagnostics_enabled and pcm_for_diag:
                         _LOGGER.warning(
